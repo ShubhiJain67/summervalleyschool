@@ -28,8 +28,7 @@ Only after a yes, recorded in DECISIONS.md.
 
 1. Make a free Supabase project in Mumbai (ap-south-1). The place can't be changed later.
 2. Run `supabase/migrations/` and deploy the function `admissions`.
-3. Add these settings to the function's secrets, never to this repository:
-   - `SESSION_SECRET`: a random text of at least 32 characters
+3. Add these rows to the table `admissions.settings`, never to this repository (`SESSION_SECRET` is made there by itself):
    - `SETUP_CODE`: at least 10 characters, used once by each staff member to choose a password at `#setup`
    - `STAFF_NUMBERS`: staff mobile numbers, separated by commas
    - `SITE_ORIGIN`: `https://shubhijain67.github.io`

@@ -121,20 +121,20 @@ var log = (a, what) => {
   a.log = [...(a.log || []).slice(-79), { at: Date.now(), what }];
 };
 var kind = (b) => b[0] === 255 && b[1] === 216 && b[2] === 255 ? "image/jpeg" : b.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ? "image/png" : b.subarray(0, 5).toString("latin1") === "%PDF-" ? "application/pdf" : null;
-function makeApi(store, env2) {
+function makeApi(store2, env2) {
   const secret2 = env2.SESSION_SECRET || "";
   const sign = (t) => createHmac("sha256", secret2).update(t).digest("base64url");
   const pass = (data, hours) => {
     const p = Buffer.from(JSON.stringify({ ...data, x: Date.now() + hours * 36e5 })).toString("base64url");
     return p + "." + sign(p);
   };
-  const get = async (k) => (await store.read(k))?.data ?? null;
+  const get = async (k) => (await store2.read(k))?.data ?? null;
   async function change(key, fn) {
     for (let i = 0; i < 12; i++) {
-      const cur = await store.read(key);
+      const cur = await store2.read(key);
       if (!cur) stop(404, "This was not found.");
       const next = await fn(cur.data);
-      if (await store.replace(key, next, cur.version)) return next;
+      if (await store2.replace(key, next, cur.version)) return next;
     }
     stop(409, "Someone else is saving this now. Please try again.");
   }
@@ -156,13 +156,13 @@ function makeApi(store, env2) {
     let n;
     for (let i = 0; ; i++) {
       if (i > 20) stop(429, "Please wait a moment and try again.");
-      const cur = await store.read(k), t = cur && cur.data.until > now ? cur.data : { n: 0 };
+      const cur = await store2.read(k), t = cur && cur.data.until > now ? cur.data : { n: 0 };
       if (t.n >= TRIES) stop(429, "Too many wrong tries. Please wait 15 minutes.");
       n = { n: t.n + 1, until: now + LOCK };
-      if (cur ? await store.replace(k, n, cur.version) : await store.create(k, n)) break;
+      if (cur ? await store2.replace(k, n, cur.version) : await store2.create(k, n)) break;
     }
     const ok = await check();
-    if (ok) await store.remove(k);
+    if (ok) await store2.remove(k);
     return ok;
   }
   const newCode = () => String(randomInt(0, 1e6)).padStart(6, "0");
@@ -192,7 +192,7 @@ function makeApi(store, env2) {
       const ok = await guarded("setup-" + m, async () => staffNumbers().includes(m) && (env2.SETUP_CODE || "").length >= 10 && same(sign(String(b.code || "").trim()), sign(env2.SETUP_CODE)));
       if (!ok) stop(401, "This number and setup code do not match.");
       const rec = { name, pw: await hash(pw), v: randomBytes(6).toString("hex") };
-      if (!await store.create("staff/" + m, rec)) stop(409, "This number is already set up. Please sign in.");
+      if (!await store2.create("staff/" + m, rec)) stop(409, "This number is already set up. Please sign in.");
       return json({ pass: pass({ r: "staff", m, v: rec.v }, 12) });
     }
     if (at === "POST login") {
@@ -226,7 +226,7 @@ function makeApi(store, env2) {
     if (path.length === 1) {
       if (!staff) stop(403, "Only school staff can do this.");
       if (M === "GET") {
-        return json((await store.list("apps/")).sort((a, b) => b.created - a.created).map((a) => ({ id: a.id, ref: a.ref, child: a.f["student-name"] || a.child, cls: a.f["student-class"] || "", mobile: a.mobile, father: a.f["father-name"] || "", mother: a.f["mother-name"] || "", status: a.status, created: a.created, submitted: a.submitted || null, missing: missing(a).docs.length })));
+        return json((await store2.list("apps/")).sort((a, b) => b.created - a.created).map((a) => ({ id: a.id, ref: a.ref, child: a.f["student-name"] || a.child, cls: a.f["student-class"] || "", mobile: a.mobile, father: a.f["father-name"] || "", mother: a.f["mother-name"] || "", status: a.status, created: a.created, submitted: a.submitted || null, missing: missing(a).docs.length })));
       }
       if (M === "POST") {
         const b = await body(), m = mobile(b.mobile), child = String(b.child || "").trim().slice(0, 150);
@@ -234,7 +234,7 @@ function makeApi(store, env2) {
         const id2 = randomBytes(16).toString("base64url"), code = newCode(), A = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
         const a = { id: id2, ref: "SVS27-" + Array.from({ length: 5 }, () => A[randomInt(A.length)]).join(""), mobile: m, child, code: await hash(code), v: randomBytes(6).toString("hex"), status: STATUS[0], f: {}, docs: {}, note: "", created: Date.now() };
         log(a, "Form created by " + by);
-        await store.create("apps/" + id2, a);
+        await store2.create("apps/" + id2, a);
         return json({ id: id2, ref: a.ref, code, mobile: m, child });
       }
     }
@@ -281,8 +281,8 @@ function makeApi(store, env2) {
         if (!staff) stop(403, "Only school staff can do this.");
         const a = await get(key);
         if (!a) stop(404, "This form was not found.");
-        await store.removeFiles(Object.entries(a.docs).map(([k, d]) => file(id, k, d)));
-        await store.remove(key);
+        await store2.removeFiles(Object.entries(a.docs).map(([k, d]) => file(id, k, d)));
+        await store2.remove(key);
         return json({});
       }
     }
@@ -308,7 +308,7 @@ function makeApi(store, env2) {
           log(a2, "New parent code made by " + by);
           return a2;
         });
-        await store.remove("tries/parent-" + id);
+        await store2.remove("tries/parent-" + id);
         return json({ id, ref: a.ref, code, mobile: a.mobile, child: a.f["student-name"] || a.child });
       }
     }
@@ -316,7 +316,7 @@ function makeApi(store, env2) {
       const k = path[3], label = DOCS.find((d) => d[0] === k)[1];
       if (M === "GET") {
         const a = await get(key), d = a?.docs[k];
-        const b = d && await store.getFile(file(id, k, d));
+        const b = d && await store2.getFile(file(id, k, d));
         return b ? new Response(b, { headers: { "content-type": d.type, "content-disposition": `inline; filename="${k}.${{ "image/jpeg": "jpg", "image/png": "png" }[d.type] || "pdf"}"`, "cache-control": "private, no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" } }) : stop(404, "This document was not found.");
       }
       if (M === "PUT" || M === "DELETE") {
@@ -330,7 +330,7 @@ function makeApi(store, env2) {
           const type = kind(buf);
           if (!type) stop(400, "Use a JPG, PNG or PDF file.");
           doc = { id: randomBytes(9).toString("base64url"), type, size: buf.length, name: (url.searchParams.get("name") || label).replace(/[\u0000-\u001f]/g, "").slice(0, 120) };
-          await store.putFile(file(id, k, doc), new Uint8Array(buf), type);
+          await store2.putFile(file(id, k, doc), new Uint8Array(buf), type);
         }
         let a;
         try {
@@ -343,10 +343,10 @@ function makeApi(store, env2) {
             return a2;
           });
         } catch (e) {
-          if (doc) await store.removeFiles([file(id, k, doc)]);
+          if (doc) await store2.removeFiles([file(id, k, doc)]);
           throw e;
         }
-        if (old) await store.removeFiles([file(id, k, old)]);
+        if (old) await store2.removeFiles([file(id, k, old)]);
         return json(view(a));
       }
     }
@@ -414,4 +414,19 @@ function makeStore(sql2, { url, key, legacy, fetch: go = fetch }) {
 var env = Deno.env.toObject();
 var secret = Object.values(JSON.parse(env.SUPABASE_SECRET_KEYS || "{}"))[0];
 var sql = postgres(env.SUPABASE_DB_URL, { max: 2, prepare: false, idle_timeout: 20 });
-Deno.serve(makeApi(makeStore(sql, { url: env.SUPABASE_URL, key: secret || env.SUPABASE_SERVICE_ROLE_KEY, legacy: !secret }), env));
+var store = makeStore(sql, { url: env.SUPABASE_URL, key: secret || env.SUPABASE_SERVICE_ROLE_KEY, legacy: !secret });
+var api;
+var until = 0;
+Deno.serve(async (req) => {
+  if (Date.now() > until) {
+    try {
+      const rows = await sql`select name, value from admissions.settings`;
+      api = makeApi(store, Object.fromEntries(rows.map((r) => [r.name, r.value])));
+      until = Date.now() + 6e4;
+    } catch (e) {
+      console.error("settings not read", e?.message);
+      if (!api) return new Response("", { status: 503 });
+    }
+  }
+  return api(req);
+});
