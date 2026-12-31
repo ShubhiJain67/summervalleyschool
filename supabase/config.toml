@@ -1,0 +1,4 @@
+project_id = "summervalleyschool"
+[functions.admissions]
+# The function checks every sign-in itself, for staff and for parents.
+verify_jwt = false

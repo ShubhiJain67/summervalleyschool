@@ -1,4 +1,5 @@
 import { PARTS, DOCS, ALL, LEN, STATUS, OPEN, iso, clean, problem, errors, needed, missing } from './shared.js';
+import { API } from './config.js';
 // Aadhaar numbers carry a check digit (Verhoeff). A failure is a gentle hint, not a block.
 const D=[[0,1,2,3,4,5,6,7,8,9],[1,2,3,4,0,6,7,8,9,5],[2,3,4,0,1,7,8,9,5,6],[3,4,0,1,2,8,9,5,6,7],[4,0,1,2,3,9,5,6,7,8],[5,9,8,7,6,0,4,3,2,1],[6,5,9,8,7,1,0,4,3,2],[7,6,5,9,8,2,1,0,4,3],[8,7,6,5,9,3,2,1,0,4],[9,8,7,6,5,4,3,2,1,0]],
 P=[[0,1,2,3,4,5,6,7,8,9],[1,5,7,6,2,8,3,0,9,4],[5,8,0,3,7,9,6,1,4,2],[8,9,1,6,0,4,3,5,2,7],[9,4,5,3,1,2,6,8,7,0],[4,2,8,6,5,7,3,9,0,1],[2,7,9,3,8,0,6,4,1,5],[7,0,4,6,9,1,3,2,5,8]];
@@ -12,9 +13,14 @@ let me = { role: null }, A = null, dirty = false, asked = false, busy = false, a
 const main = h => { $('main').innerHTML = h; scrollTo(0, 0); };
 const office = () => me.role === 'staff';
 
-async function api(method, path, body) {
-  let r; try { r = await fetch('/api/' + path, { method, headers: body && !(body instanceof Blob) ? { 'content-type': 'application/json' } : {}, body: body instanceof Blob ? body : body ? JSON.stringify(body) : undefined }); }
+// The sign-in lasts until this tab is closed.
+const KEY = 'svs-admissions'; let pass = ''; try { pass = sessionStorage.getItem(KEY) || ''; } catch {}
+const keep = p => { pass = p; try { p ? sessionStorage.setItem(KEY, p) : sessionStorage.removeItem(KEY); } catch {} };
+async function api(method, path, body, file) {
+  if (!API) throw { message: 'This form is not open yet.' };
+  let r; try { r = await fetch(API + '/' + path, { method, headers: { ...(pass ? { authorization: 'Bearer ' + pass } : {}), ...(body && !(body instanceof Blob) ? { 'content-type': 'application/json' } : {}) }, body: body instanceof Blob ? body : body ? JSON.stringify(body) : undefined }); }
   catch { throw { message: 'No internet connection. Please try again.' }; }
+  if (file && r.ok) return r.blob();
   let d = {}; try { d = await r.json(); } catch { if (r.ok) throw { message: 'Please try again.' }; }
   if (r.ok) return d;
   throw { status: r.status, errors: d.errors, message: d.error || (r.status === 429 ? 'Too many tries. Please wait a minute.' : 'Something went wrong. Please try again.') };
@@ -36,7 +42,7 @@ async function start() {
   if (i) return main(small('parent', 'Open your admission form', 'Use the mobile number you gave to the school, and the 6-digit code they sent you.', input('mobile', 'Mobile number', { num: 1, type: 'tel', ac: 'tel-national' }) + input('code', '6-digit code', { num: 1 }), 'Open the form'));
   main(small('login', 'Staff sign-in', 'Parents, please open the link that the school sent to your phone.', input('mobile', 'Mobile number', { num: 1, type: 'tel', ac: 'username' }) + input('password', 'Password', { type: 'password', ac: 'current-password' }), 'Sign in'));
 }
-function lost(e) { if (e.status === 401 && me.role) { me = { role: null }; head(); start().then(() => { if ($('ferr')) $('ferr').textContent = 'Please sign in again.'; }); return true; } }
+function lost(e) { if (e.status === 401 && me.role) { keep(''); forget(); me = { role: null }; head(); start().then(() => { if ($('ferr')) $('ferr').textContent = 'Please sign in again.'; }); return true; } }
 
 /* ---------- the form ---------- */
 async function openForm(id) {
@@ -62,11 +68,14 @@ ${PARTS.map(p => `<section class="part" id="s-${p.id}"><h2>${p.n}. ${p.t}</h2>${
 <div id="msg" tabindex="-1" aria-live="polite"></div><div class="savebar"><button class="main" id="submit">Submit</button>${sub ? '' : '<button type="button" data-do="draft">Save and finish later</button>'}<span id="saved" role="status"></span></div></form></div>`);
   drawDocs(); counts();
 }
-const docUrl = (k, d) => `/api/apps/${A.id}/docs/${k}?v=${encodeURIComponent(d.id)}`;
-const thumb = (k, d) => !d ? '' : /^image\//.test(d.type) ? `<img alt="" loading="lazy" src="${docUrl(k, d)}">` : 'PDF';
+// Documents need the sign-in, so they are fetched and then shown from this page's memory.
+const seen = new Map(), forget = () => { seen.forEach(p => p.then(u => URL.revokeObjectURL(u), () => {})); seen.clear(); };
+function docUrl(k, d) { if (!seen.has(d.id)) { const p = api('GET', `apps/${A.id}/docs/${k}`, null, true).then(b => URL.createObjectURL(new Blob([b], { type: d.type }))); seen.set(d.id, p); p.catch(() => seen.delete(d.id)); } return seen.get(d.id); }
+const thumb = (k, d) => !d ? '' : /^image\//.test(d.type) ? `<img alt="" data-img="${k}">` : 'PDF';
+const pictures = () => document.querySelectorAll('[data-img]').forEach(i => { const k = i.dataset.img; docUrl(k, A.docs[k]).then(u => { i.src = u; }, () => {}); });
 function drawDocs() {
   const need = needed(A.f);
-  $('docs').innerHTML = DOCS.map(([k, l]) => { const d = A.docs[k]; return `<div class="doc"><div class="thumb">${thumb(k, d)}</div><div><span class="lab" id="dl-${k}">${l}${k === 'caste' ? ' <span class="hint inline">(if applicable)</span>' : ''}</span><span class="hint" id="dh-${k}" role="status">${d ? esc(d.name) + ', ' + kb(d.size) + ', saved' : need.includes(k) ? 'Not attached yet' : 'Not needed for the details above'}</span><div class="err" id="de-${k}"></div></div><div class="act row"><span><input type="file" id="file-${k}" data-doc="${k}" accept="image/jpeg,image/png,application/pdf" aria-labelledby="dl-${k}"><label class="btn" for="file-${k}">${d ? 'Replace' : 'Attach'}</label></span>${d ? `<button type="button" class="link" data-rm="${k}" aria-label="Remove ${esc(l)}">Remove</button>` : ''}</div></div>`; }).join('');
+  $('docs').innerHTML = DOCS.map(([k, l]) => { const d = A.docs[k]; return `<div class="doc"><div class="thumb">${thumb(k, d)}</div><div><span class="lab" id="dl-${k}">${l}${k === 'caste' ? ' <span class="hint inline">(if applicable)</span>' : ''}</span><span class="hint" id="dh-${k}" role="status">${d ? esc(d.name) + ', ' + kb(d.size) + ', saved' : need.includes(k) ? 'Not attached yet' : 'Not needed for the details above'}</span><div class="err" id="de-${k}"></div></div><div class="act row"><span><input type="file" id="file-${k}" data-doc="${k}" accept="image/jpeg,image/png,application/pdf" aria-labelledby="dl-${k}"><label class="btn" for="file-${k}">${d ? 'Replace' : 'Attach'}</label></span>${d ? `<button type="button" class="link" data-rm="${k}" aria-label="Remove ${esc(l)}">Remove</button>` : ''}</div></div>`; }).join(''); pictures();
 }
 function counts() { for (const p of PARTS) { const el = $('c-' + p.id), n = needed(A.f), fs = ALL.filter(x => x.part === p); el.textContent = p.id === 'docs' ? n.filter(k => A.docs[k]).length + ' of ' + n.length : fs.filter(x => A.f[x.id]).length + ' of ' + fs.length; } }
 function mark(id, m) { const f = $(id + '-f'); if (!f) return; f.classList.toggle('bad', !!m); $(id + '-err').textContent = m; m ? $(id).setAttribute('aria-invalid', 'true') : $(id).removeAttribute('aria-invalid'); }
@@ -107,7 +116,7 @@ function done() {
 
 /* ---------- staff ---------- */
 async function showList() {
-  view = 'list'; A = null; if (location.hash) history.replaceState(null, '', '/');
+  view = 'list'; A = null; if (location.hash) history.replaceState(null, '', location.pathname);
   main(`<div class="row spread"><h2>Applications</h2><button type="button" class="main" data-do="new">New parent</button></div><div id="newbox"></div><div class="tools"><div><label for="q">Search</label><input id="q" type="search" placeholder="Name, mobile, class or number" value="${esc(q)}"></div><div><label for="flt">Status</label><select id="flt"><option value="">All</option>${STATUS.map(s => `<option ${flt === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div><button type="button" data-do="refresh">Refresh</button></div><div id="rows"><p>Loading…</p></div>`);
   try { apps = await api('GET', 'apps'); if (view === 'list') rows(); } catch (e) { if (!lost(e) && $('rows')) $('rows').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
@@ -116,7 +125,7 @@ function rows() {
   $('rows').innerHTML = !apps.length ? '<div class="box"><h3>No applications yet</h3><p>Press New parent to make a form and a link to send.</p></div>' : !r.length ? '<p>No application matches this search.</p>' : `<p class="hint">${r.length} of ${apps.length}</p>` + r.map(a => `<button type="button" class="app" data-open="${esc(a.id)}"><span><b>${esc(a.child)}</b><small>${a.cls ? esc(a.cls) + ', ' : ''}${esc(a.ref)}</small></span><span><small>${esc(a.mobile)}</small><small>${a.submitted ? 'Submitted ' + esc(when(a.submitted)) : 'Made ' + esc(when(a.created))}</small></span><span class="${a.submitted && a.missing ? 'miss' : ''}">${!a.submitted ? '' : a.missing ? a.missing + (a.missing === 1 ? ' document' : ' documents') + ' missing' : 'All documents attached'}</span><span class="tag">${esc(a.status)}</span></button>`).join('');
 }
 function linkBox(r) {
-  const link = `${location.origin}/#i=${r.id}`, text = `Dear parent,\n\nPlease fill in the Summer Valley School admission form for ${r.child}:\n${link}\n\nSign in with your mobile number ending ${r.mobile.slice(-4)} and this code: ${r.code}\n\nPlease do not share this message.`;
+  const link = `${location.origin}${location.pathname}#i=${r.id}`, text = `Dear parent,\n\nPlease fill in the Summer Valley School admission form for ${r.child}:\n${link}\n\nSign in with your mobile number ending ${r.mobile.slice(-4)} and this code: ${r.code}\n\nPlease do not share this message.`;
   return `<div class="box mt"><h3>Send this to the parent</h3><p>Code for ${esc(r.child)}</p><p class="code">${esc(r.code)}</p><p class="mb">The code is shown only now. If it is lost, open the application and make a new one.</p><label for="wtext">Message</label><textarea id="wtext" readonly rows="9">${esc(text)}</textarea><div class="row mt"><a class="btn main" target="_blank" rel="noopener noreferrer" href="https://wa.me/91${esc(r.mobile)}?text=${esc(encodeURIComponent(text))}">Open in WhatsApp</a><button type="button" data-do="copy">Copy message</button><button type="button" data-open="${esc(r.id)}">Open the application</button></div></div>`;
 }
 const mask = (x, v) => !v ? '<span class="miss">Not given</span>' : x.type === 'aadhaar' ? (shown ? esc(v.replace(/(\d{4})(?=\d)/g, '$1 ')) : 'XXXX XXXX ' + esc(v.slice(-4))) : x.type === 'pan' ? (shown ? esc(v) : 'XXXXXX' + esc(v.slice(-4))) : x.type === 'date' ? esc(nice(v)) : esc(v);
@@ -124,9 +133,9 @@ async function openOne(id) { try { A = await api('GET', 'apps/' + id); shown = f
 function drawOne() {
   view = 'one'; const m = missing(A), sub = A.submitted;
   main(`<button type="button" class="link" data-do="list">Back to all applications</button><h2 class="mb">${esc(A.f['student-name'] || A.child)}</h2><p>${esc(A.ref)}, parent's number ${esc(A.mobile)}, ${sub ? 'submitted ' + esc(when(sub)) + (A.by === 'office' ? ' by the office' : ' by the parent') : 'not submitted yet'}</p>
-<div class="two mt2"><div>${PARTS.map(p => p.id === 'docs' ? `<h3>6. Documents</h3><div class="docs">${DOCS.map(([k, l]) => { const d = A.docs[k]; return `<div class="doc">${d ? `<a class="thumb" href="${docUrl(k, d)}" target="_blank" rel="noopener" aria-label="Open ${esc(l)}">${thumb(k, d)}</a>` : '<div class="thumb"></div>'}<div><span class="lab">${l}</span>${d ? `<a href="${docUrl(k, d)}" target="_blank" rel="noopener">${esc(d.name)}</a>` : m.docs.includes(l) ? '<span class="miss">Not attached</span>' : '<span class="hint">Not needed</span>'}</div></div>`; }).join('')}</div><p class="mt2"></p>` : `<h3>${p.n}. ${p.t}</h3><dl>${ALL.filter(x => x.part === p).map(x => `<div><dt>${x.label}</dt><dd>${p.id === 'prev' && !A.f[x.id] ? '<span class="hint">Blank</span>' : mask(x, A.f[x.id])}</dd></div>`).join('')}</dl>`).join('')}</div>
+<div class="two mt2"><div>${PARTS.map(p => p.id === 'docs' ? `<h3>6. Documents</h3><div class="docs">${DOCS.map(([k, l]) => { const d = A.docs[k]; return `<div class="doc">${d ? `<div class="thumb">${thumb(k, d)}</div>` : '<div class="thumb"></div>'}<div><span class="lab">${l}</span>${d ? `<span class="hint">${esc(d.name)}</span><button type="button" class="link" data-see="${k}" aria-label="Open ${esc(l)}">Open</button>` : m.docs.includes(l) ? '<span class="miss">Not attached</span>' : '<span class="hint">Not needed</span>'}</div></div>`; }).join('')}</div><p class="mt2"></p>` : `<h3>${p.n}. ${p.t}</h3><dl>${ALL.filter(x => x.part === p).map(x => `<div><dt>${x.label}</dt><dd>${p.id === 'prev' && !A.f[x.id] ? '<span class="hint">Blank</span>' : mask(x, A.f[x.id])}</dd></div>`).join('')}</dl>`).join('')}</div>
 <div>${sub && (m.docs.length || m.fields.length) ? `<div class="box agent"><h3>Still missing</h3>${list([...m.docs, ...m.fields])}</div>` : ''}<div class="box"><label for="status">Status</label><select id="status">${STATUS.map(s => `<option ${A.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select><p class="hint mt">To let the parent correct a form, choose Waiting for parent. After Verified, they can no longer change it.</p><label for="note" class="mt">Office note<span class="hint">Parents can't see this</span></label><textarea id="note">${esc(A.note)}</textarea><div class="row mt"><button type="button" class="main" data-do="status">Save</button><span id="saved" role="status"></span></div></div>
-<div class="row"><button type="button" data-do="reveal">${shown ? 'Hide' : 'Show'} Aadhaar and PAN</button><button type="button" data-do="fill">Fill in or change the form</button><button type="button" data-do="code">New code for parent</button><button type="button" class="warn" data-do="del">Delete</button></div><div id="extra"></div><h3 class="mt2">History</h3>${[...(A.log || [])].reverse().map(l => `<p class="mt">${esc(l.what)}<span class="hint">${esc(when(l.at))}</span></p>`).join('')}</div></div>`);
+<div class="row"><button type="button" data-do="reveal">${shown ? 'Hide' : 'Show'} Aadhaar and PAN</button><button type="button" data-do="fill">Fill in or change the form</button><button type="button" data-do="code">New code for parent</button><button type="button" class="warn" data-do="del">Delete</button></div><div id="extra"></div><h3 class="mt2">History</h3>${[...(A.log || [])].reverse().map(l => `<p class="mt">${esc(l.what)}<span class="hint">${esc(when(l.at))}</span></p>`).join('')}</div></div>`); pictures();
 }
 
 /* ---------- events ---------- */
@@ -139,7 +148,7 @@ async function madeUp() {
   const b = await new Promise(r => c.toBlob(r, 'image/png')); for (const k of ['birth', 'photo']) if (own === A && view === 'form') await attach(k, new File([b], `sample-${k}.png`, { type: 'image/png' }));
 }
 const acts = {
-  out: async () => { try { await api('POST', 'logout'); } catch (e) { return; } me = { role: null }; A = null; apps = []; dirty = false; history.replaceState(null, '', invite() ? location.hash : '/'); start(); },
+  out: async () => { keep(''); forget(); me = { role: null }; A = null; apps = []; dirty = false; history.replaceState(null, '', invite() ? location.hash : location.pathname); start(); },
   reload: start, list: showList, refresh: showList, one: () => { if (!dirty || busy) return openOne(A.id); say('<h3>Your changes are not saved</h3><div class="row mt"><button type="button" class="warn" data-do="leave">Leave without saving</button><button type="button" data-do="goback">Stay here</button></div>', 1); }, leave: () => { dirty = false; openOne(A.id); },
   draft: () => save(false), anyway: () => save(true), goback: () => { asked = false; say(''); }, change: drawForm, sample: madeUp,
   new: () => { $('newbox').innerHTML = `<div class="box mt">${small('newform', 'New parent', 'This makes an empty form with its own private link and code.', input('child', "Child's name") + input('mobile', "Parent's mobile number", { num: 1, type: 'tel' }), 'Make link and code')}</div>`; $('child').focus(); },
@@ -156,6 +165,7 @@ document.addEventListener('click', async e => {
   const g = e.target.closest('[data-go]'); if (g) { e.preventDefault(); const el = $(g.dataset.go); el.scrollIntoView({ block: 'start' }); if (!/^s-/.test(g.dataset.go)) (el.matches('fieldset') ? el.querySelector('input') : el).focus({ preventScroll: true }); return; }
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.do) return acts[b.dataset.do](b); if (b.dataset.open) return openOne(b.dataset.open);
+  if (b.dataset.see) { const k = b.dataset.see, w = window.open('', '_blank'); try { const u = await docUrl(k, A.docs[k]); if (w) w.location = u; } catch (x) { w?.close(); if (!lost(x)) b.textContent = 'Not opened. Try again'; } return; }
   if (b.dataset.rm) { const k = b.dataset.rm; b.disabled = true; try { A.docs = (await api('DELETE', `apps/${A.id}/docs/${k}`)).docs; drawDocs(); counts(); } catch (x) { if (!lost(x)) { b.disabled = false; $('de-' + k).textContent = x.message; } } }
 });
 document.addEventListener('submit', async e => {
@@ -163,7 +173,7 @@ document.addEventListener('submit', async e => {
   const b = f.querySelector('button'), er = f.querySelector('#ferr'), v = Object.fromEntries([...f.querySelectorAll('input')].map(i => [i.id, i.value])); b.disabled = true; er.textContent = '';
   try {
     if (f.id === 'newform') { const r = await api('POST', 'apps', v); $('newbox').innerHTML = linkBox(r); api('GET', 'apps').then(a => { apps = a; if (view === 'list') rows(); }).catch(() => {}); return; }
-    await api('POST', f.id, f.id === 'parent' ? { ...v, id: invite() } : v); if (f.id === 'setup') history.replaceState(null, '', '/'); await start();
+    keep((await api('POST', f.id, f.id === 'parent' ? { ...v, id: invite() } : v)).pass); if (f.id === 'setup') history.replaceState(null, '', location.pathname); await start();
   } catch (x) { b.disabled = false; er.textContent = x.message; }
 });
 document.addEventListener('input', e => {

@@ -4,12 +4,16 @@ What was decided for the school's software, with the date and the reason. New de
 
 ## Waiting for a decision
 
-- Where the admission form runs and stores its data. Suggested: Netlify's free plan, with data in Singapore. The other choice is Supabase's free plan, with data in Mumbai.
+- Whether to open a free Supabase account, with data in Mumbai. GitHub Pages can only show pages; it can't keep applications or check sign-ins.
+- Where the page should be for real parents. GitHub says Pages shouldn't be used for sensitive transactions such as sending passwords, so it suits the test with made-up details only.
+- When to turn GitHub Pages on for the two-phone test.
 - Whether classes run from Nursery to Class 12, as the form now assumes.
 - Whether Aadhaar, PAN and documents may be given after submitting, as the form now allows. UIDAI says a school can't refuse admission for lack of Aadhaar.
 - When real parents may start using it. Until then, only made-up details.
 
 ## 31 December 2026
+
+**Use GitHub Pages for the admission form, not Netlify.** Netlify had been suggested and was never used. Reason not given.
 
 **Use only `ShubhiJain67/summervalleyschool`.** All code changes and decisions go in this repository and nowhere else. This replaces the choice of the `rajivjaindehradun` account made minutes earlier. Reason not given.
 

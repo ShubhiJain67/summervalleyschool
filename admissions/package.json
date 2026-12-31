@@ -1,1 +1,13 @@
-{"name":"summer-valley-admissions","private":true,"type":"module","scripts":{"test":"node --test test/api.test.mjs"},"dependencies":{"@netlify/blobs":"^10.0.0"}}
+{
+  "name": "summer-valley-admissions",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/api.test.mjs",
+    "build": "esbuild lib/main.mjs --bundle --format=esm --platform=neutral --external:postgres --external:node:* --outfile=../supabase/functions/admissions/index.ts --banner:js=\"// Made by 'npm run build' in admissions/. Change the files in admissions/lib instead.\""
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "postgres": "3.4.7"
+  }
+}

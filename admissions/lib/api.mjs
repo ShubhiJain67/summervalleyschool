@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, randomInt, scrypt as _s, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import { ALL, DOCS, OPEN, STATUS, clean, errors, missing, problem } from '../public/shared.js';
+import { Buffer } from 'node:buffer';
+import { ALL, DOCS, OPEN, STATUS, clean, errors, missing, problem } from '../../docs/admissions/shared.js';
 const scrypt = promisify(_s);
 const MAX_DOC = 4 * 1024 * 1024, LOCK = 15 * 60e3, TRIES = 8;
 class Stop extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -16,22 +17,20 @@ const kind = b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? 'image/jpeg'
 export function makeApi(store, env) {
   const secret = env.SESSION_SECRET || '';
   const sign = t => createHmac('sha256', secret).update(t).digest('base64url');
-  const cookie = (data, hours) => { const p = Buffer.from(JSON.stringify({ ...data, x: Date.now() + hours * 36e5 })).toString('base64url'); return { 'set-cookie': `__Host-s=${p}.${sign(p)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${hours * 3600}` }; };
-  const out = { 'set-cookie': '__Host-s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' };
-  const get = k => store.get(k, { type: 'json' });
+  const pass = (data, hours) => { const p = Buffer.from(JSON.stringify({ ...data, x: Date.now() + hours * 36e5 })).toString('base64url'); return p + '.' + sign(p); };
+  const get = async k => (await store.read(k))?.data ?? null;
   // Changes a record only if nobody else changed it in between; otherwise reads it again.
   async function change(key, fn) {
-    for (let i = 0; i < 6; i++) {
-      const cur = await store.getWithMetadata(key, { type: 'json' });
+    for (let i = 0; i < 12; i++) {
+      const cur = await store.read(key);
       if (!cur) stop(404, 'This was not found.');
       const next = await fn(cur.data);
-      const r = await store.setJSON(key, next, { onlyIfMatch: cur.etag });
-      if (r.modified) return next;
+      if (await store.replace(key, next, cur.version)) return next;
     }
     stop(409, 'Someone else is saving this now. Please try again.');
   }
   async function who(req) {
-    const m = /(?:^|;\s*)__Host-s=([^;.]+)\.([^;]+)/.exec(req.headers.get('cookie') || '');
+    const m = /^Bearer ([^.\s]+)\.(\S+)$/.exec(req.headers.get('authorization') || '');
     if (!m || !same(sign(m[1]), m[2])) return null;
     const s = JSON.parse(Buffer.from(m[1], 'base64url'));
     if (s.x < Date.now()) return null;
@@ -44,21 +43,21 @@ export function makeApi(store, env) {
     const k = 'tries/' + key, now = Date.now(); let n;
     for (let i = 0; ; i++) {
       if (i > 20) stop(429, 'Please wait a moment and try again.');
-      const cur = await store.getWithMetadata(k, { type: 'json' }), t = cur && cur.data.until > now ? cur.data : { n: 0 };
+      const cur = await store.read(k), t = cur && cur.data.until > now ? cur.data : { n: 0 };
       if (t.n >= TRIES) stop(429, 'Too many wrong tries. Please wait 15 minutes.');
       n = { n: t.n + 1, until: now + LOCK };
-      if ((await store.setJSON(k, n, cur ? { onlyIfMatch: cur.etag } : { onlyIfNew: true })).modified) break;
+      if (cur ? await store.replace(k, n, cur.version) : await store.create(k, n)) break;
     }
-    const ok = await check(); if (ok) await store.delete(k); return ok;
+    const ok = await check(); if (ok) await store.remove(k); return ok;
   }
   const newCode = () => String(randomInt(0, 1e6)).padStart(6, '0');
+  const file = (id, k, d) => `${id}/${k}/${d.id}`;
   const ID = /^[A-Za-z0-9_-]{22}$/;
 
   async function route(req) {
     if (secret.length < 32) stop(500, 'The site is not set up yet.');
-    const url = new URL(req.url), path = url.pathname.replace(/^\/api\//, '').split('/'), M = req.method;
+    const url = new URL(req.url), path = url.pathname.replace(/^.*?\/admissions\//, '').split('/'), M = req.method;
     if (M !== 'GET') {
-      const o = req.headers.get('origin'); if (o !== url.origin) stop(403, 'Please open the form from the school link.');
       if (Number(req.headers.get('content-length') || 0) > MAX_DOC + 1000) stop(413, 'This file is too large.');
     }
     const body = async () => { const t = await req.text(); if (t.length > 60000) stop(413, 'Too much text.'); try { const b = JSON.parse(t || '{}'); if (b && typeof b === 'object') return b; } catch {} stop(400, 'Please try again.'); };
@@ -71,23 +70,22 @@ export function makeApi(store, env) {
       const ok = await guarded('setup-' + m, async () => staffNumbers().includes(m) && (env.SETUP_CODE || '').length >= 10 && same(sign(String(b.code || '').trim()), sign(env.SETUP_CODE)));
       if (!ok) stop(401, 'This number and setup code do not match.');
       const rec = { name, pw: await hash(pw), v: randomBytes(6).toString('hex') };
-      if (!(await store.setJSON('staff/' + m, rec, { onlyIfNew: true })).modified) stop(409, 'This number is already set up. Please sign in.');
-      return json({ role: 'staff', name }, 200, cookie({ r: 'staff', m, v: rec.v }, 12));
+      if (!(await store.create('staff/' + m, rec))) stop(409, 'This number is already set up. Please sign in.');
+      return json({ pass: pass({ r: 'staff', m, v: rec.v }, 12) });
     }
     if (at === 'POST login') {
       const b = await body(), m = mobile(b.mobile); let r;
       const ok = await guarded('staff-' + m, async () => { r = staffNumbers().includes(m) ? await get('staff/' + m) : null; const good = await matches(String(b.password || '').slice(0, 200), r?.pw || 'none:none'); return !!r && good; });
       if (!ok) stop(401, 'The mobile number or password is not right.');
-      return json({ role: 'staff', name: r.name }, 200, cookie({ r: 'staff', m, v: r.v }, 12));
+      return json({ pass: pass({ r: 'staff', m, v: r.v }, 12) });
     }
     if (at === 'POST parent') {
       const b = await body(), m = mobile(b.mobile), id = String(b.id || ''); if (!ID.test(id)) stop(400, 'Please open the link from the school again.');
       let a = await get('apps/' + id); if (!a) stop(401, 'This link no longer works. Please ask the school for a new one.');
       const ok = await guarded('parent-' + id, async () => { const c = await matches(String(b.code || '').trim().slice(0, 20), a.code); return c && a.mobile === m; });
       if (!ok) stop(401, 'The mobile number or code is not right.');
-      return json({ role: 'parent', app: id }, 200, cookie({ r: 'parent', a: id, v: a.v }, 24));
+      return json({ pass: pass({ r: 'parent', a: id, v: a.v }, 24) });
     }
-    if (at === 'POST logout') return json({}, 200, out);
     const me = await who(req);
     if (at === 'GET me') return json(me || { role: null });
     if (!me) stop(401, 'Please sign in again.');
@@ -97,15 +95,13 @@ export function makeApi(store, env) {
     if (path.length === 1) {
       if (!staff) stop(403, 'Only school staff can do this.');
       if (M === 'GET') {
-        const { blobs } = await store.list({ prefix: 'apps/' }), list = [];
-        for (let i = 0; i < blobs.length; i += 20) list.push(...await Promise.all(blobs.slice(i, i + 20).map(b => get(b.key))));
-        return json(list.filter(Boolean).sort((a, b) => b.created - a.created).map(a => ({ id: a.id, ref: a.ref, child: a.f['student-name'] || a.child, cls: a.f['student-class'] || '', mobile: a.mobile, father: a.f['father-name'] || '', mother: a.f['mother-name'] || '', status: a.status, created: a.created, submitted: a.submitted || null, missing: missing(a).docs.length })));
+        return json((await store.list('apps/')).sort((a, b) => b.created - a.created).map(a => ({ id: a.id, ref: a.ref, child: a.f['student-name'] || a.child, cls: a.f['student-class'] || '', mobile: a.mobile, father: a.f['father-name'] || '', mother: a.f['mother-name'] || '', status: a.status, created: a.created, submitted: a.submitted || null, missing: missing(a).docs.length })));
       }
       if (M === 'POST') {
         const b = await body(), m = mobile(b.mobile), child = String(b.child || '').trim().slice(0, 150); if (!child) stop(400, "Enter the child's name.");
         const id = randomBytes(16).toString('base64url'), code = newCode(), A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
         const a = { id, ref: 'SVS27-' + Array.from({ length: 5 }, () => A[randomInt(A.length)]).join(''), mobile: m, child, code: await hash(code), v: randomBytes(6).toString('hex'), status: STATUS[0], f: {}, docs: {}, note: '', created: Date.now() };
-        log(a, 'Form created by ' + by); await store.setJSON('apps/' + id, a, { onlyIfNew: true });
+        log(a, 'Form created by ' + by); await store.create('apps/' + id, a);
         return json({ id, ref: a.ref, code, mobile: m, child });
       }
     }
@@ -131,8 +127,9 @@ export function makeApi(store, env) {
       }
       if (M === 'DELETE') {
         if (!staff) stop(403, 'Only school staff can do this.');
-        await store.delete(key); const { blobs } = await store.list({ prefix: 'docs/' + id + '/' });
-        await Promise.all(blobs.map(b => store.delete(b.key))); return json({});
+        const a = await get(key); if (!a) stop(404, 'This form was not found.');
+        await store.removeFiles(Object.entries(a.docs).map(([k, d]) => file(id, k, d))); // files first, so a failure leaves the record to try again
+        await store.remove(key); return json({});
       }
     }
     if (path.length === 3 && M === 'POST') {
@@ -143,13 +140,13 @@ export function makeApi(store, env) {
       }
       if (path[2] === 'code') { // a new code signs out anyone using the old one
         const code = newCode(), h = await hash(code), a = await change(key, a => { a.code = h; a.v = randomBytes(6).toString('hex'); log(a, 'New parent code made by ' + by); return a; });
-        await store.delete('tries/parent-' + id); return json({ id, ref: a.ref, code, mobile: a.mobile, child: a.f['student-name'] || a.child });
+        await store.remove('tries/parent-' + id); return json({ id, ref: a.ref, code, mobile: a.mobile, child: a.f['student-name'] || a.child });
       }
     }
     if (path.length === 4 && path[2] === 'docs' && DOCS.some(d => d[0] === path[3])) {
       const k = path[3], label = DOCS.find(d => d[0] === k)[1];
       if (M === 'GET') {
-        const a = await get(key), d = a?.docs[k]; const b = d && await store.get(`docs/${id}/${k}/${d.id}`, { type: 'arrayBuffer' });
+        const a = await get(key), d = a?.docs[k]; const b = d && await store.getFile(file(id, k, d));
         return b ? new Response(b, { headers: { 'content-type': d.type, 'content-disposition': `inline; filename="${k}.${{ 'image/jpeg': 'jpg', 'image/png': 'png' }[d.type] || 'pdf'}"`, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" } }) : stop(404, 'This document was not found.');
       }
       if (M === 'PUT' || M === 'DELETE') {
@@ -159,15 +156,23 @@ export function makeApi(store, env) {
           const buf = Buffer.from(await req.arrayBuffer()); if (buf.length > MAX_DOC) stop(413, 'This file is too large.');
           const type = kind(buf); if (!type) stop(400, 'Use a JPG, PNG or PDF file.');
           doc = { id: randomBytes(9).toString('base64url'), type, size: buf.length, name: (url.searchParams.get('name') || label).replace(/[\u0000-\u001f]/g, '').slice(0, 120) };
-          await store.set(`docs/${id}/${k}/${doc.id}`, new Uint8Array(buf).buffer);
+          await store.putFile(file(id, k, doc), new Uint8Array(buf), type);
         }
         let a; try { a = await change(key, a => { mayEdit(a); old = a.docs[k]; if (doc) a.docs[k] = doc; else delete a.docs[k]; if (a.submitted) log(a, `${label} ${doc ? 'added' : 'removed'} by ${by}`); return a; }); }
-        catch (e) { if (doc) await store.delete(`docs/${id}/${k}/${doc.id}`); throw e; }
-        if (old) await store.delete(`docs/${id}/${k}/${old.id}`);
+        catch (e) { if (doc) await store.removeFiles([file(id, k, doc)]); throw e; }
+        if (old) await store.removeFiles([file(id, k, old)]);
         return json(view(a));
       }
     }
     stop(404, 'Not found.');
   }
-  return async req => { try { return await route(req); } catch (e) { if (e instanceof Stop) return json({ error: e.message }, e.status); console.error('api error', e?.name, e?.message); return json({ error: 'Something went wrong. Please try again.' }, 500); } };
+  // Only the school's own page may call this, from a browser.
+  const allowed = (env.SITE_ORIGIN || '').split(',').map(x => x.trim()).filter(Boolean);
+  return async req => {
+    const o = req.headers.get('origin'), h = { 'access-control-allow-origin': o || '', 'access-control-allow-methods': 'GET, POST, PUT, DELETE', 'access-control-allow-headers': 'authorization, content-type', 'access-control-max-age': '600', vary: 'origin' };
+    if (!allowed.includes(o)) return json({ error: 'Please open the form from the school link.' }, 403);
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
+    let r; try { r = await route(req); } catch (e) { if (!(e instanceof Stop)) console.error('admissions error', e?.name, e?.message); r = e instanceof Stop ? json({ error: e.message }, e.status) : json({ error: 'Something went wrong. Please try again.' }, 500); }
+    for (const k in h) r.headers.set(k, h[k]); return r;
+  };
 }
