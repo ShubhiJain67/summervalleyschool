@@ -4,7 +4,6 @@ What was decided for the school's software, with the date and the reason. New de
 
 ## Waiting for a decision
 
-- Whether to open a free Supabase account, with data in Mumbai. GitHub Pages can only show pages; it can't keep applications or check sign-ins.
 - Where the page should be for real parents. GitHub says Pages shouldn't be used for sensitive transactions such as sending passwords, so it suits the test with made-up details only.
 - When to turn GitHub Pages on for the two-phone test.
 - Whether classes run from Nursery to Class 12, as the form now assumes.
@@ -12,6 +11,8 @@ What was decided for the school's software, with the date and the reason. New de
 - When real parents may start using it. Until then, only made-up details.
 
 ## 31 December 2026
+
+**Keep applications and documents on Supabase's free plan, in Mumbai.** Reason: GitHub Pages can only show pages, and everything must be free. The project is `summer-valley-admissions`. It refuses every request until there is a yes to go online.
 
 **Use GitHub Pages for the admission form, not Netlify.** Netlify had been suggested and was never used. Reason not given.
 

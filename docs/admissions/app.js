@@ -18,7 +18,8 @@ const KEY = 'svs-admissions'; let pass = ''; try { pass = sessionStorage.getItem
 const keep = p => { pass = p; try { p ? sessionStorage.setItem(KEY, p) : sessionStorage.removeItem(KEY); } catch {} };
 async function api(method, path, body, file) {
   if (!API) throw { message: 'This form is not open yet.' };
-  let r; try { r = await fetch(API + '/' + path, { method, headers: { ...(pass ? { authorization: 'Bearer ' + pass } : {}), ...(body && !(body instanceof Blob) ? { 'content-type': 'application/json' } : {}) }, body: body instanceof Blob ? body : body ? JSON.stringify(body) : undefined }); }
+  let r; try { r = await fetch(`${API}/${path}${path.includes('?') ? '&' : '?'}forceFunctionRegion=ap-south-1`, { // handled in Mumbai, where the data is
+     method, headers: { ...(pass ? { authorization: 'Bearer ' + pass } : {}), ...(body && !(body instanceof Blob) ? { 'content-type': 'application/json' } : {}) }, body: body instanceof Blob ? body : body ? JSON.stringify(body) : undefined }); }
   catch { throw { message: 'No internet connection. Please try again.' }; }
   if (file && r.ok) return r.blob();
   let d = {}; try { d = await r.json(); } catch { if (r.ok) throw { message: 'Please try again.' }; }
